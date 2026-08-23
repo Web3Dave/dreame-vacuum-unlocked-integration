@@ -108,19 +108,82 @@ def _decompress(raw: str, iv: str | None) -> bytes | None:
         return None
 
 
-def decode_frame(raw: str, iv: str | None = None) -> dict | None:
-    """The whole frame: header, occupancy grid and JSON trailer.
+def _canonicalize_grid(grid: bytes, seg_inf: object) -> bytes:
+    """Normalize a raw map cell grid to the canonical encoding.
 
-    The grid is one byte per cell, encoding `segment = value >> 2` and
-    `kind = value & 3`. Segment 63 is wall; segment 0 is outside the map;
-    anything else is a room, and kind 3 marks an area within one (carpet, on
-    the map this was derived from). Verified against a real map: the robot's
-    reported position lands on floor of the room it was standing in.
+    Two encodings arrive in the wild, and the renderer must only ever see one.
 
-    `origin` is the top-left corner in millimetres, so a cell maps to the world
-    as `x = origin_x + col * grid_size` - and back the other way, which is what
-    makes a point on a rendered map selectable.
+    * **Backup frames** (the ``thb`` maps stored in the cloud) encode the room
+      id in the LOW six bits and put border/carpet flags in the high bits:
+      ``room_id = value & 0x3F``. This is what `_room_names_from_seg_inf`
+      keys match, and is already canonical.
+    * **Live/pushed frames** encode ``room_id = value >> 2`` (the two low bits
+      are a per-cell "kind" marker) and the wall is ``0xFC`` (which ``& 0x3F``
+      reads as 60, not 63). This is the encoding the map was originally derived
+      from (segment 63 wall).
+
+    We detect which encoding a frame uses by comparing each candidate's room
+    id set against the authoritative room ids in ``seg_inf`` (the trailer's
+    room table); whichever better explains the cells wins, and we re-encode
+    live grids so ``room_id = value & 0x3F`` and walls are ``0xFF``. That way
+    every downstream consumer (map_render's PNG + document, map.js) treats the
+    grid identically.
     """
+    if not grid:
+        return grid
+    seg_ids = set()
+    if isinstance(seg_inf, dict):
+        seg_ids = {int(k) for k in seg_inf}
+
+    vals = [v for v in grid if v and v not in (0xFF, 0xFC)]
+    if not vals:
+        return grid
+
+    def room16(v: int) -> int:
+        return v >> 2
+
+    def room6(v: int) -> int:
+        return v & 0x3F
+
+    if seg_ids:
+        # The room table is authoritative: whichever encoding lands cells on
+        # those ids is the one the frame uses.
+        live_match = sum(1 for v in vals if room16(v) in seg_ids)
+        backup_match = sum(1 for v in vals if room6(v) in seg_ids)
+        if live_match > backup_match:
+            return _reencode_live(grid)
+        return grid
+
+    # No seg_inf (some live trailers). Live frames carry rooms as small exact
+    # ids (>>2) and the wall 0xFC; backup grids carry flags (0x40/0x80) that
+    # inflate &0x3F into many ids. Use the fewer-distinct-ids heuristic.
+    set6 = {room6(v) for v in vals}
+    set16 = {room16(v) for v in vals}
+    # A live frame's cells all share the shifted bit to leave room for kind.
+    if len(set16) < len(set6) and all(v & 0x03 in (0, 3) for v in vals):
+        return _reencode_live(grid)
+    return grid
+
+
+def _reencode_live(grid: bytes) -> bytes:
+    """Turn a live grid (room = value>>2, wall = 0xFC) into the canonical
+    low-six-bit encoding (room = value&0x3F, wall = 0xFF)."""
+    out = bytearray(len(grid))
+    for i, v in enumerate(grid):
+        if not v:
+            continue
+        if v == 0xFC or v == 0xFF:
+            out[i] = 0xFF  # wall
+            continue
+        room = v >> 2
+        # preserve the room-kind/carpet flag in bit 7 so shading still works
+        kind = v & 0x03
+        out[i] = (room & 0x3F) | (0x80 if kind == 3 else 0x00)
+    return bytes(out)
+
+
+def decode_frame(raw: str, iv: str | None = None) -> dict | None:
+    """The whole frame: header, occupancy grid and JSON trailer."""
     if not raw or len(raw) < 3:
         return None
     data = _decompress(raw, iv)
@@ -141,6 +204,11 @@ def decode_frame(raw: str, iv: str | None = None) -> dict | None:
             trailer = json.loads(data[expected:].decode("utf8")) or {}
         except Exception:  # noqa: BLE001 - the grid is still usable without it
             trailer = {}
+
+    grid = _canonicalize_grid(
+        data[HEADER_SIZE:expected],
+        trailer.get("seg_inf"),
+    )
 
     origin = trailer.get("origin")
     if not (isinstance(origin, list) and len(origin) == 2):
@@ -163,7 +231,7 @@ def decode_frame(raw: str, iv: str | None = None) -> dict | None:
         "angle": None if angle == ANGLE_UNKNOWN else angle,
         "charger": [charger_x, charger_y] if docked_known else None,
         "charger_angle": _int16(data, 15) if docked_known else None,
-        "grid": data[HEADER_SIZE:expected],
+        "grid": grid,
         "trailer": trailer,
     }
 

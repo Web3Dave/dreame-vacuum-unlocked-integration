@@ -386,6 +386,22 @@ clean_rooms:
         number:
           min: 1
           max: 5
+    cleaning_type:
+      name: Cleaning type
+      description: >-
+        Vacuum and mop combination to use for these rooms. auto keeps the
+        vacuum's current combo (its default). vacuum_only sweeps without the
+        mop, mop_only mops without sweeping, vacuum_then_mop sweeps first then
+        mops, vacuum_and_mop does both together.
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - vacuum_and_mop
+            - vacuum_only
+            - mop_only
+            - vacuum_then_mop
 
 record_clip:
   name: Record a clip

@@ -2503,7 +2503,7 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.async_request_refresh()
         return ok
 
-    async def async_clean_rooms(self, room_ids: list[int], times: int = 1) -> bool:
+    async def async_clean_rooms(self, room_ids: list[int], times: int = 1, cleaning_type: str = "auto") -> bool:
         """Clean a chosen set of rooms, in the order their ids are given.
 
         Mirrors the phone app's room-cleaning command. The app sends
@@ -2535,8 +2535,24 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         cleaning_mode = cleaning_mode if isinstance(cleaning_mode, int) else 0
         mop_mode = mop_mode if isinstance(mop_mode, int) else 0
 
+        # The vacuum/mop combo is carried per room in the selects payload's
+        # mode field ([2], the app's `cleaningMode` per room). "auto" (default)
+        # keeps the vacuum's current combo; the other four spell it out via
+        # the device's `mop_mode` (PropMopMode) as the app's clean-type enum.
+        type_map = {
+            # vacuum & mop together (full clean) - default
+            "vacuum_mop": None,        # send current device mode unchanged
+            "vacuum": 0,               # sweep only, mop off
+            "mop": 1,                  # mopping only
+            "vacuum_then_mop": 2,      # sweep first, then mop
+        }
+        cm = cleaning_mode
+        mm = mop_mode
+        if cleaning_type in type_map and cleaning_type != "vacuum_mop":
+            mm = type_map[cleaning_type]  # select the working type via mop_mode
+
         selects = [
-            [int(rid), int(times), int(cleaning_mode), int(mop_mode), 1]
+            [int(rid), int(times), int(cm), int(mm), 1]
             for rid in room_ids
         ]
         params = json.dumps({"selects": selects}, separators=(",", ":"))

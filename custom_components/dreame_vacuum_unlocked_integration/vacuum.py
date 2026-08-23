@@ -201,6 +201,7 @@ ATTR_TASK = "task"
 ATTR_TAG = "tag"
 ATTR_ROOMS = "rooms"
 ATTR_TIMES = "times"
+ATTR_CLEANING_TYPE = "cleaning_type"
 
 SERVICE_SET_CUSTOM_VOICE = "set_custom_voice"
 ATTR_URL = "url"
@@ -278,6 +279,9 @@ async def async_setup_entry(
             ),
             vol.Optional(ATTR_TIMES, default=1): vol.All(
                 vol.Coerce(int), vol.Range(min=1, max=5)
+            ),
+            vol.Optional(ATTR_CLEANING_TYPE, default="auto"): vol.In(
+                {"auto", "vacuum_and_mop", "vacuum_only", "mop_only", "vacuum_then_mop"}
             ),
         },
         "async_clean_rooms",
@@ -586,8 +590,8 @@ class DreameVacuum(DreameEntity, StateVacuumEntity):
     async def async_start_task(self, task: str) -> dict:
         return await self.coordinator.async_start_task(task)
 
-    async def async_clean_rooms(self, rooms: list, times: int = 1) -> bool:
-        return await self.coordinator.async_clean_rooms(rooms, times)
+    async def async_clean_rooms(self, rooms: list, times: int = 1, cleaning_type: str = "auto") -> bool:
+        return await self.coordinator.async_clean_rooms(rooms, times, cleaning_type=cleaning_type)
 
     async def async_publish_map(self, scale: int = 5) -> dict:
         return await self.coordinator.async_publish_map(scale)
