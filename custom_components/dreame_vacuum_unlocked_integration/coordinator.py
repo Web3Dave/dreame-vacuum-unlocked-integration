@@ -542,6 +542,10 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not manifest:
             return {"current_map_id": current_map_id, "maps": []}
 
+        # Floor display names ("Floor 0-3") come from the separate multi-map
+        # object, not this backup manifest - fetch them once and tag each map.
+        names = self._fetch_multimap_names_blocking()
+
         maps = []
         for entry in manifest:
             try:
@@ -559,6 +563,7 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             backups.sort(key=lambda b: b["time"], reverse=True)
             maps.append({
                 "id": map_id,
+                "name": names.get(map_id),  # None => UI falls back to "Map N"
                 "is_current": map_id == current_map_id,
                 "backups": backups,
             })
@@ -619,6 +624,78 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None
 
         return manifest if isinstance(manifest, list) else None
+
+    def _fetch_multimap_names_blocking(self) -> dict[int, str]:
+        """map_id -> floor name, from the multi-map object (PropMultMapInfo).
+
+        The phone app's floor list shows the names a user chose ("Floor 0-3")
+        - those names are NOT in the backup manifest (PropBackupMapInfo, 6.9),
+        which only carries ids + backup times. They live in a SEPARATE cloud
+        object - PropMultMapInfo (6.8) - whose value is a JSON
+        ``{"obj_name": "...", "md5": "..."}`` (or a bare object name). That
+        object is itself a JSON document shaped ``{"curr_id": N, "mapstr":
+        [{"id": map_id, "name": "Floor ...", "angle": "0", "map": "<frame>"},
+        ...]}`` - each entry carries its map id and the display name directly,
+        so no map-frame decode is needed. We return an id->name mapping,
+        mirroring the phone app's multi-map screen.
+        """
+        names: dict[int, str] = {}
+        if self._protocol is None:
+            return names
+        ids = self.profile.prop_id("CleanMap", "PropMultMapInfo")
+        if ids is None:
+            return names
+        try:
+            result = self._protocol.cloud.get_properties(f"{ids[0]}.{ids[1]}")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Multi-map info read failed: %s", err)
+            return names
+
+        if not (isinstance(result, list) and result and result[0].get("value")):
+            return names
+
+        value = result[0]["value"]
+        object_name = value if isinstance(value, str) else ""
+        try:
+            parsed = json.loads(object_name)
+            if isinstance(parsed, dict):
+                # Some firmwares wrap it as {"obj_name": ...} / {"object_name": ...}
+                object_name = parsed.get("object_name") or parsed.get("obj_name") or ""
+        except (TypeError, ValueError):
+            pass
+
+        if not object_name:
+            return names
+
+        try:
+            url = self._protocol.cloud.get_interim_file_url(object_name)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Multi-map object URL fetch failed: %s", err)
+            return names
+        if not (isinstance(url, str) and url):
+            return names
+
+        try:
+            resp = requests.get(url, timeout=25)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Multi-map object download failed: %s", err)
+            return names
+
+        if not isinstance(data, dict):
+            return names
+        for entry in data.get("mapstr") or []:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                map_id = int(entry["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            name = entry.get("name")
+            if name:
+                names[map_id] = str(name)
+        return names
 
     async def async_backup_map_document(self, map_id: int, time: int, scale: int = 5) -> dict | None:
         """Render one historical backup map as a document.
