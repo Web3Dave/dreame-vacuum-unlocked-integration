@@ -24,6 +24,10 @@ ROOM_COLOURS = [
 ]
 WALL_COLOUR = (0x37, 0x3D, 0x45)
 WALL_SEGMENT = 63
+# A wall/border cell's raw value. The room id is the LOW 6 bits (value & 0x3F)
+# of each cell (the app's decodeSaveMapData: areaId = value & 0x3F). A wall is
+# the full 0xFF marker (value & 0x3F == 63). See map.js for the matching rule.
+WALL_SEGMENT_RAW = 0xFF
 
 # Areas inside a room - carpet on the map this was derived from. Shaded rather
 # than drawn as wall: at wall colour they read as furniture and made the map
@@ -55,13 +59,16 @@ def render_png(frame: dict, scale: int = 5) -> bytes | None:
     for index, value in enumerate(grid):
         if not value:
             continue  # outside the map
-        segment, kind = value >> 2, value & 3
-        if segment == WALL_SEGMENT:
-            colour = WALL_COLOUR
-        else:
-            colour = ROOM_COLOURS[(segment - 1) % len(ROOM_COLOURS)]
-            if kind == 3:
-                colour = tuple(int(channel * AREA_SHADE) for channel in colour)
+        if value == WALL_SEGMENT_RAW:
+            put[index % width, height - 1 - index // width] = (*WALL_COLOUR, 255)
+            continue
+        segment, kind = value & 0x3F, value & 0xC0
+        colour = ROOM_COLOURS[(segment - 1) % len(ROOM_COLOURS)]
+        if kind == 0xC0 or kind == 0x80:
+            # bit 7 / 8 set = border / carpet-region marker on the same room -
+            # shade it (like the old value&3 == AREA_SHADE) rather than a new
+            # room, so a decorated room isn't split into phantom segments.
+            colour = tuple(int(channel * AREA_SHADE) for channel in colour)
         put[index % width, height - 1 - index // width] = (*colour, 255)
 
     if scale > 1:
@@ -87,7 +94,7 @@ def metadata(frame: dict, scale: int = 5) -> dict:
         "scale": scale,
         "robot": frame.get("robot"),
         "angle": frame.get("angle"),
-        "rooms": sorted({v >> 2 for v in frame["grid"] if v and (v >> 2) != WALL_SEGMENT}),
+        "rooms": sorted({(v & 0x3F) for v in frame["grid"] if v and (v & 0x3F) != WALL_SEGMENT}),
     }
 
 
@@ -113,7 +120,7 @@ def map_document(frame: dict, scale: int = 5, room_names: dict[int, str] | None 
         "grid_size": frame["grid_size"],
         "origin": frame["origin"],
         "cells": [frame["width"], frame["height"]],
-        "rooms": sorted({v >> 2 for v in frame["grid"] if v and (v >> 2) != WALL_SEGMENT}),
+        "rooms": sorted({(v & 0x3F) for v in frame["grid"] if v and (v & 0x3F) != WALL_SEGMENT}),
         "room_names": {str(k): v for k, v in (room_names or {}).items()},
         "grid": base64.b64encode(frame["grid"]).decode("ascii"),
         "robot": frame.get("robot"),

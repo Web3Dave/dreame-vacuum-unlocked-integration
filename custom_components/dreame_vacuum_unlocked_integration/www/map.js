@@ -96,7 +96,7 @@ export function cellAt(map, x, y) {
 export function describePoint(map, x, y) {
   const value = cellAt(map, x, y);
   if (!value) return { ok: false, reason: "outside the mapped area", room: null };
-  const room = value >> 2;
+  const room = value & 0x3F;
   if (room === WALL) return { ok: false, reason: "a wall", room: null };
   return { ok: true, room, name: (map.room_names || {})[room] || `Room ${room}` };
 }
@@ -118,13 +118,13 @@ export function drawBase(ctx, map, { scale = 1, showRoomNames = false } = {}) {
     for (let col = 0; col < cols; col++) {
       const value = grid[row * cols + col];
       if (!value) continue;
-      const room = value >> 2;
+      const room = value & 0x3F;
       let colour;
       if (room === WALL) {
         colour = WALL_COLOUR;
       } else {
         colour = roomColour(room);
-        if ((value & 3) === AREA_KIND) colour = shade(colour, 0.78);
+        if ((value & 0xC0)) colour = shade(colour, 0.78);
       }
       ctx.fillStyle = colour;
       // Flip the row here too, through the same rule as worldToPixel.
@@ -149,7 +149,7 @@ function drawRoomNames(ctx, map, scale) {
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
       const value = grid[row * cols + col];
-      const room = value >> 2;
+      const room = value & 0x3F;
       if (!value || room === WALL) continue;
       const b = box.get(room) || { minCol: cols, minRow: rows, maxCol: -1, maxRow: -1 };
       if (col < b.minCol) b.minCol = col;
@@ -552,7 +552,7 @@ function roomBoxes(map) {
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
       const value = grid[row * cols + col];
-      const room = value >> 2;
+      const room = value & 0x3F;
       if (!value || room === WALL) continue;
       const b = box.get(room) || { minCol: cols, minRow: rows, maxCol: -1, maxRow: -1 };
       if (col < b.minCol) b.minCol = col;
@@ -584,13 +584,13 @@ export function drawRoomSelection(ctx, map, { scale = 1, selectedOrder = [] } = 
     for (let col = 0; col < cols; col++) {
       const value = grid[row * cols + col];
       if (!value) continue;
-      const room = value >> 2;
+      const room = value & 0x3F;
       let colour;
       if (room === WALL) {
         colour = WALL_COLOUR;
       } else {
         colour = roomColour(room);
-        if ((value & 3) === AREA_KIND) colour = shade(colour, 0.78);
+        if ((value & 0xC0)) colour = shade(colour, 0.78);
         if (!selected.has(String(room))) ctx.globalAlpha = 0.35;
       }
       ctx.fillStyle = colour;
