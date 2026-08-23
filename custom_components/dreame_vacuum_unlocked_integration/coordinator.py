@@ -633,11 +633,18 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         which only carries ids + backup times. They live in a SEPARATE cloud
         object - PropMultMapInfo (6.8) - whose value is a JSON
         ``{"obj_name": "...", "md5": "..."}`` (or a bare object name). That
-        object is itself a JSON document shaped ``{"curr_id": N, "mapstr":
-        [{"id": map_id, "name": "Floor ...", "angle": "0", "map": "<frame>"},
-        ...]}`` - each entry carries its map id and the display name directly,
-        so no map-frame decode is needed. We return an id->name mapping,
-        mirroring the phone app's multi-map screen.
+        object is a JSON document shaped ``{"curr_id": N, "mapstr":
+        [{"id": N, "name": "Floor ...", "angle": "0", "map": "<frame>"},
+        ...]}``. Each ``map`` is a url-safe base64 zlib frame in the SAME
+        layout `decode_frame` reads - the same format the backup manifest's
+        ``thb`` uses.
+
+        The mapst: entry's ``id`` is NOT the map's real id. The phone app
+        decodes the frame and re-reads its header ``map_id``
+        (``item.map_id = decodeMultiMapData(item.map).map_id``), because the
+        raw ``id`` on the entry does not reliably match the frame header /
+        the backup-manifest ids. So we decode each frame and key names by the
+        decoded ``map_id``, which is the id the backup manifest uses too.
         """
         names: dict[int, str] = {}
         if self._protocol is None:
@@ -688,13 +695,25 @@ class DreameCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for entry in data.get("mapstr") or []:
             if not isinstance(entry, dict):
                 continue
+            name = entry.get("name")
+            if not name:
+                continue
+            raw = entry.get("map")
+            if isinstance(raw, str) and raw:
+                try:
+                    frame = decode_frame(raw)
+                    if not isinstance(frame, dict) or "map_id" not in frame:
+                        raise ValueError("no map_id")
+                    names[int(frame["map_id"])] = str(name)
+                    continue
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Multi-map frame decode failed for %s: %s", name, err)
+            # Fallback: if we couldn't decode, key by the raw id so a name is
+            # still offered when it happens to match.
             try:
-                map_id = int(entry["id"])
+                names[int(entry["id"])] = str(name)
             except (KeyError, TypeError, ValueError):
                 continue
-            name = entry.get("name")
-            if name:
-                names[map_id] = str(name)
         return names
 
     async def async_backup_map_document(self, map_id: int, time: int, scale: int = 5) -> dict | None:
